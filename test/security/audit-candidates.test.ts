@@ -117,3 +117,40 @@ it("NIT-009: Vercel route destination preserves dot-dot path segments", async ()
     await rm(root, { recursive: true, force: true });
   }
 });
+
+vi.mock("#nitro/runtime/task", () => ({
+  runCronTasks: vi.fn(),
+  runTask: vi.fn(),
+}));
+import { runCronTasks, runTask } from "#nitro/runtime/task";
+import { createCronHandler } from "../../src/presets/vercel/runtime/cron-handler.ts";
+
+it("NIT-005: Vercel cron handler executes client-selected tasks when CRON_SECRET is unset", async () => {
+  const previousSecret = process.env.CRON_SECRET;
+  delete process.env.CRON_SECRET;
+  const app = new H3();
+  app.get("/_vercel/cron", createCronHandler({ "maintenance": "tasks/maintenance" }));
+  const server = serve({ fetch: app.fetch, hostname: "127.0.0.1", port: 0 });
+  await server.ready();
+  try {
+    const url = new URL("/_vercel/cron", server.url);
+    const cronResponse = await fetch(url, {
+      headers: { "x-vercel-cron-schedule": "* * * * *" },
+    });
+    expect(cronResponse.status).toBe(200);
+    expect(runCronTasks).toHaveBeenCalledWith("* * * * *", expect.any(Object));
+
+    const scheduleResponse = await fetch(url, {
+      headers: {
+        "ce-type": "com.vercel.schedule.v1beta",
+        "ce-vssschedulename": "maintenance",
+      },
+    });
+    expect(scheduleResponse.status).toBe(200);
+    expect(runTask).toHaveBeenCalledWith("tasks/maintenance", expect.any(Object));
+  } finally {
+    await server.close();
+    if (previousSecret === undefined) delete process.env.CRON_SECRET;
+    else process.env.CRON_SECRET = previousSecret;
+  }
+});
