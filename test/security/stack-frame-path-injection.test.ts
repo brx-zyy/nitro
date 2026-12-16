@@ -1,10 +1,9 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { H3 } from "h3";
 import { serve } from "srvx";
 import { expect, it } from "vitest";
-import devErrorHandler from "../../src/runtime/internal/error/dev.ts";
+import { NitroDevApp } from "../../src/dev/app.ts";
 import { renderErrorHTML } from "../../src/runtime/internal/error/_utils.ts";
 
 it("renders source from a path injected into an error message", async () => {
@@ -25,8 +24,17 @@ it("renders source from a path injected into an error message", async () => {
 });
 
 it("serves request-controlled stack-frame file contents over HTTP", async () => {
-  const app = new H3({ debug: true, onError: devErrorHandler });
-  app.get("/leak", (event) => {
+  const app = new NitroDevApp({
+    options: {
+      baseURL: "/",
+      devHandlers: [],
+      devServer: { devtoolsJson: false },
+      publicAssets: [],
+      compressPublicAssets: false,
+      devProxy: {},
+    },
+    logger: { warn: () => {}, error: () => {} },
+  } as any, (event) => {
     const input = event.url.searchParams.get("input") || "";
     throw new Error(`Invalid ID: ${input}`);
   });
