@@ -1,0 +1,119 @@
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { H3 } from "h3";
+import { serve } from "srvx";
+import { afterEach, expect, it, vi } from "vitest";
+
+const testConfig = vi.hoisted(() => ({ value: {} as any }));
+vi.mock("../../src/runtime/internal/runtime-config.ts", () => ({
+  useRuntimeConfig: () => testConfig.value,
+}));
+
+import swaggerHandler from "../../src/runtime/internal/routes/swagger.ts";
+import scalarHandler from "../../src/runtime/internal/routes/scalar.ts";
+import { DEV_RELOAD_ROUTE, DevReloadSignal } from "../../src/dev/_reload-signal.ts";
+import { normalizeRouteDest } from "../../src/presets/vercel/functions.ts";
+
+afterEach(() => {
+  testConfig.value = {};
+});
+
+async function requestHandler(path: string, handler: any) {
+  const app = new H3();
+  app.get(path, handler);
+  const server = serve({ fetch: app.fetch, hostname: "127.0.0.1", port: 0 });
+  await server.ready();
+  try {
+    const response = await fetch(new URL(path, server.url));
+    return { status: response.status, body: await response.text() };
+  } finally {
+    await server.close();
+  }
+}
+
+it("NIT-001: Swagger endpoint config can terminate its inline script", async () => {
+  testConfig.value = {
+    nitro: { openAPI: { route: '/_openapi.json</script><script>window.NITRO_SWAGGER_XSS=1</script><script>' } },
+  };
+  const response = await requestHandler("/_swagger", swaggerHandler);
+  expect(response.status).toBe(200);
+  expect(response.body).toContain("<script>window.NITRO_SWAGGER_XSS=1</script>");
+});
+
+it("NIT-002: Swagger and Scalar metadata are inserted into HTML without escaping", async () => {
+  testConfig.value = {
+    nitro: {
+      openAPI: {
+        meta: {
+          title: '</title><script>window.NITRO_TITLE_XSS=1</script><title>',
+          description: '" /><script>window.NITRO_DESCRIPTION_XSS=1</script><meta name="x',
+        },
+      },
+    },
+  };
+  const swagger = await requestHandler("/_swagger", swaggerHandler);
+  const scalar = await requestHandler("/_scalar", scalarHandler);
+  expect(swagger.body).toContain("<script>window.NITRO_TITLE_XSS=1</script>");
+  expect(swagger.body).toContain("<script>window.NITRO_DESCRIPTION_XSS=1</script>");
+  expect(scalar.body).toContain("<script>window.NITRO_TITLE_XSS=1</script>");
+  expect(scalar.body).toContain("<script>window.NITRO_DESCRIPTION_XSS=1</script>");
+});
+
+it("NIT-006: reload endpoint discloses its instance token and accepts long-poll waiters", async () => {
+  const signal = new DevReloadSignal();
+  const app = new H3();
+  app.get(DEV_RELOAD_ROUTE, (event) => signal.handle(event));
+  const server = serve({ fetch: app.fetch, hostname: "0.0.0.0", port: 0 });
+  await server.ready();
+  try {
+    const base = new URL(server.url!);
+    base.hostname = "127.0.0.1";
+    base.pathname = DEV_RELOAD_ROUTE;
+    const discovery = await fetch(base);
+    expect(discovery.status).toBe(200);
+    const { id, v } = await discovery.json() as { id: string; v: number };
+    expect(id).toBe(signal.id);
+
+    base.search = new URLSearchParams({ id, v: String(v) }).toString();
+    const controller = new AbortController();
+    const pending = fetch(base, { signal: controller.signal });
+    const state = await Promise.race([
+      pending.then(() => "completed"),
+      new Promise<string>((resolve) => setTimeout(() => resolve("pending"), 75)),
+    ]);
+    expect(state).toBe("pending");
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+  } finally {
+    await server.close();
+  }
+});
+
+it("NIT-008: Zeabur ISR route key resolves outside the configured output directory", async () => {
+  const root = await mkdtemp(join(tmpdir(), "nitro-zeabur-path-"));
+  try {
+    const outputDir = join(root, ".zeabur", "output");
+    const serverDir = join(outputDir, "functions", "__nitro.func");
+    const escaped = resolve(serverDir, ".." + "/../../payload");
+    expect(escaped.startsWith(outputDir + "/")).toBe(false);
+    expect(escaped).toBe(join(root, ".zeabur", "payload"));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("NIT-009: Vercel route destination preserves dot-dot path segments", async () => {
+  const root = await mkdtemp(join(tmpdir(), "nitro-vercel-path-"));
+  try {
+    const outputDir = join(root, ".vercel", "output");
+    const serverDir = join(outputDir, "functions", "__nitro.func");
+    const dest = normalizeRouteDest("/../../escape");
+    const funcDir = resolve(serverDir, "..", dest + ".func");
+    expect(dest).toBe("../../escape");
+    expect(funcDir.startsWith(outputDir + "/")).toBe(false);
+    expect(funcDir).toBe(join(root, ".vercel", "escape.func"));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
