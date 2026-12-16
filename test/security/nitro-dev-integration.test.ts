@@ -28,13 +28,18 @@ it("reproduces request-controlled local file disclosure through a built Nitro de
   try {
     nitro = await createNitro({ rootDir: root, dev: true });
     const devServer = createDevServer(nitro);
-    server = devServer.listen({ port: 0, hostname: "127.0.0.1" });
+    server = devServer.listen({ port: 0 });
     await server.ready();
     const ready = new Promise<void>((resolve) => nitro!.hooks.hookOnce("dev:reload", () => resolve()));
     await build(nitro);
     await ready;
 
+    const nonLoopbackIPv4 = Object.values(networkInterfaces())
+      .flat()
+      .find((item) => item?.family === "IPv4" && !item.internal)?.address;
+    expect(nonLoopbackIPv4).toBeTruthy();
     const url = new URL("/leak", server.url);
+    url.hostname = nonLoopbackIPv4!;
     url.searchParams.set("input", `\n    at injected (${secret}:2:1)`);
     const response = await fetch(url, { headers: { accept: "text/html" } });
     const html = await response.text();
