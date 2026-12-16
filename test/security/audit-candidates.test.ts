@@ -13,7 +13,8 @@ vi.mock("../../src/runtime/internal/runtime-config.ts", () => ({
 
 import swaggerHandler from "../../src/runtime/internal/routes/swagger.ts";
 import scalarHandler from "../../src/runtime/internal/routes/scalar.ts";
-import { DEV_RELOAD_ROUTE, DevReloadSignal } from "../../src/dev/_reload-signal.ts";
+import { DEV_RELOAD_ROUTE } from "../../src/dev/_reload-signal.ts";
+import { NitroDevApp } from "../../src/dev/app.ts";
 import { createFunctionDirWithCustomConfig, normalizeRouteDest } from "../../src/presets/vercel/functions.ts";
 import zeaburPresets from "../../src/presets/zeabur/preset.ts";
 
@@ -63,9 +64,18 @@ it("NIT-002: Swagger and Scalar metadata are inserted into HTML without escaping
 });
 
 it("NIT-006: reload endpoint discloses its instance token and accepts long-poll waiters", async () => {
-  const signal = new DevReloadSignal();
-  const app = new H3();
-  app.get(DEV_RELOAD_ROUTE, (event) => signal.handle(event));
+  const app = new NitroDevApp({
+    options: {
+      baseURL: "/",
+      devHandlers: [],
+      devServer: { devtoolsJson: false },
+      publicAssets: [],
+      compressPublicAssets: false,
+      devProxy: {},
+    },
+    logger: { warn: vi.fn(), error: vi.fn() },
+  } as any);
+  const signal = app.reloadSignal;
   const server = serve({ fetch: app.fetch, hostname: "0.0.0.0", port: 0 });
   await server.ready();
   try {
