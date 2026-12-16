@@ -2,6 +2,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { H3 } from "h3";
+import { serve } from "srvx";
 import { expect, it } from "vitest";
 import devErrorHandler from "../../src/runtime/internal/error/dev.ts";
 import { renderErrorHTML } from "../../src/runtime/internal/error/_utils.ts";
@@ -23,21 +24,27 @@ it("renders source from a path injected into an error message", async () => {
   }
 });
 
-it("exposes an injected local-file frame through a remotely reachable dev error route", async () => {
+it("serves request-controlled stack-frame file contents over HTTP", async () => {
   const app = new H3({ debug: true, onError: devErrorHandler });
   app.get("/leak", (event) => {
     const input = event.url.searchParams.get("input") || "";
     throw new Error(`Invalid ID: ${input}`);
   });
 
-  const payload = `\n    at injected (/etc/passwd:1:1)`;
-  const response = await app.fetch(
-    new Request(`http://127.0.0.1/leak?input=${encodeURIComponent(payload)}`, {
-      headers: { accept: "text/html" },
-    })
-  );
-  const html = await response.text();
+  const server = serve({ fetch: app.fetch, hostname: "0.0.0.0", port: 0 });
+  try {
+    await server.ready();
+    const url = new URL(server.url!);
+    url.hostname = "127.0.0.1";
+    url.pathname = "/leak";
+    url.searchParams.set("input", `\n    at injected (/etc/passwd:1:1)`);
 
-  expect(response.status).toBe(500);
-  expect(html).toContain("root:");
+    const response = await fetch(url, { headers: { accept: "text/html" } });
+    const html = await response.text();
+
+    expect(response.status).toBe(500);
+    expect(html).toContain("root:");
+  } finally {
+    await server.close();
+  }
 });
