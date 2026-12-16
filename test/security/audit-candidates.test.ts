@@ -1,5 +1,5 @@
 import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { networkInterfaces, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { H3 } from "h3";
 import { serve } from "srvx";
@@ -15,6 +15,7 @@ import swaggerHandler from "../../src/runtime/internal/routes/swagger.ts";
 import scalarHandler from "../../src/runtime/internal/routes/scalar.ts";
 import { DEV_RELOAD_ROUTE } from "../../src/dev/_reload-signal.ts";
 import { NitroDevApp } from "../../src/dev/app.ts";
+import { parseStack } from "../../src/runtime/internal/error/_stack.ts";
 import { createFunctionDirWithCustomConfig, normalizeRouteDest } from "../../src/presets/vercel/functions.ts";
 import zeaburPresets from "../../src/presets/zeabur/preset.ts";
 
@@ -80,7 +81,9 @@ it("NIT-006: reload endpoint discloses its instance token and accepts long-poll 
   await server.ready();
   try {
     const base = new URL(server.url!);
-    base.hostname = "127.0.0.1";
+    const nonLoopbackIPv4 = Object.values(networkInterfaces()).flat().find((item) => item?.family === "IPv4" && !item.internal)?.address;
+    expect(nonLoopbackIPv4).toBeTruthy();
+    base.hostname = nonLoopbackIPv4!;
     base.pathname = DEV_RELOAD_ROUTE;
     const discovery = await fetch(base);
     expect(discovery.status).toBe(200);
@@ -213,4 +216,12 @@ it("NIT-009: Vercel custom function helper copies the bundle to a traversal-deri
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+it("NIT-004: a 100 KB malformed stack line does not show catastrophic parser backtracking", () => {
+  const stack = "    at " + "(".repeat(100_000) + "x";
+  const started = performance.now();
+  parseStack(stack);
+  const elapsed = performance.now() - started;
+  expect(elapsed).toBeLessThan(250);
 });
