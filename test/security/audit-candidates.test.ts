@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { H3 } from "h3";
@@ -6,6 +6,7 @@ import { serve } from "srvx";
 import { afterEach, expect, it, vi } from "vitest";
 
 const testConfig = vi.hoisted(() => ({ value: {} as any }));
+vi.mock("#nitro/meta", () => ({ presetsDir: "/tmp/nitro-test-presets" }));
 vi.mock("../../src/runtime/internal/runtime-config.ts", () => ({
   useRuntimeConfig: () => testConfig.value,
 }));
@@ -13,7 +14,8 @@ vi.mock("../../src/runtime/internal/runtime-config.ts", () => ({
 import swaggerHandler from "../../src/runtime/internal/routes/swagger.ts";
 import scalarHandler from "../../src/runtime/internal/routes/scalar.ts";
 import { DEV_RELOAD_ROUTE, DevReloadSignal } from "../../src/dev/_reload-signal.ts";
-import { normalizeRouteDest } from "../../src/presets/vercel/functions.ts";
+import { createFunctionDirWithCustomConfig, normalizeRouteDest } from "../../src/presets/vercel/functions.ts";
+import zeaburPresets from "../../src/presets/zeabur/preset.ts";
 
 afterEach(() => {
   testConfig.value = {};
@@ -152,5 +154,53 @@ it("NIT-005: Vercel cron handler executes client-selected tasks when CRON_SECRET
     await server.close();
     if (previousSecret === undefined) delete process.env.CRON_SECRET;
     else process.env.CRON_SECRET = previousSecret;
+  }
+});
+
+it("NIT-008: Zeabur compiled hook creates ISR artifacts outside .zeabur/output", async () => {
+  const root = await mkdtemp(join(tmpdir(), "nitro-zeabur-hook-"));
+  const outputDir = join(root, ".zeabur", "output");
+  const serverDir = join(outputDir, "functions", "__nitro.func");
+  const nitro = {
+    options: {
+      output: { dir: outputDir, serverDir },
+      routeRules: { "/../../payload": { isr: true } },
+    },
+  };
+  try {
+    await mkdir(serverDir, { recursive: true });
+    const preset = zeaburPresets[0] as any;
+    await preset.hooks.compiled(nitro);
+    const escapedPrefix = resolve(serverDir, ".." + "/../../payload");
+    expect(escapedPrefix.startsWith(outputDir + "/")).toBe(false);
+    expect((await lstat(escapedPrefix + ".func")).isSymbolicLink()).toBe(true);
+    expect(await readFile(escapedPrefix + ".prerender-config.json", "utf8")).toContain("Prerender");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("NIT-009: Vercel custom function helper copies the bundle to a traversal-derived path", async () => {
+  const root = await mkdtemp(join(tmpdir(), "nitro-vercel-copy-"));
+  const outputDir = join(root, ".vercel", "output");
+  const serverDir = join(outputDir, "functions", "__nitro.func");
+  try {
+    await mkdir(serverDir, { recursive: true });
+    await writeFile(join(serverDir, "bundle-marker.txt"), "NITRO_BUNDLE_MARKER");
+    const route = "/../../escape";
+    const dest = normalizeRouteDest(route);
+    const funcDir = resolve(serverDir, "..", dest + ".func");
+    await createFunctionDirWithCustomConfig(
+      funcDir,
+      serverDir,
+      { handler: "index.mjs", launcherType: "Nodejs", shouldAddHelpers: false, supportsResponseStreaming: true } as any,
+      {},
+      dest,
+      { exclude: async () => {}, unmatchedPatterns: () => [] } as any,
+    );
+    expect(funcDir.startsWith(outputDir + "/")).toBe(false);
+    expect(await readFile(join(funcDir, "bundle-marker.txt"), "utf8")).toBe("NITRO_BUNDLE_MARKER");
+  } finally {
+    await rm(root, { recursive: true, force: true });
   }
 });
