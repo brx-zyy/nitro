@@ -6,7 +6,8 @@ import { expect, it } from "vitest";
 
 it("reproduces request-controlled local file disclosure through a built Nitro dev server", async () => {
   const root = await mkdtemp(join(tmpdir(), "nitro-dev-stack-frame-e2e-"));
-  const secret = join(root, "outside-app-private.txt");
+  const privateDir = await mkdtemp(join(tmpdir(), "nitro-private-file-e2e-"));
+  const secret = join(privateDir, "outside-app-private.txt");
   const marker = "NITRO_E2E_PRIVATE_FILE_MARKER";
   await writeFile(secret, `first line\n${marker}\nthird line\n`);
   await mkdir(join(root, "routes"));
@@ -43,6 +44,7 @@ it("reproduces request-controlled local file disclosure through a built Nitro de
   } finally {
     await nitro?.close();
     await rm(root, { recursive: true, force: true });
+    await rm(privateDir, { recursive: true, force: true });
   }
 });
 
